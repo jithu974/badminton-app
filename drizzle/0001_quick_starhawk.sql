@@ -1,0 +1,1 @@
+ALTER TABLE "expenses" ADD COLUMN "voided_at" timestamp with time zone;
