@@ -1,15 +1,18 @@
 import { formatOreForSwish } from "./swish";
 
 function formatStockholmDateTime(date: Date): string {
-  return new Intl.DateTimeFormat("sv-SE", {
+  const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Stockholm",
     weekday: "short",
     day: "numeric",
     month: "short",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
-  }).format(date);
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("weekday")} ${get("day")} ${get("month")}, ${get("hour")}:${get("minute")}`;
 }
 
 function formatSekDisplay(amountOre: number): string {
@@ -31,12 +34,15 @@ export function formatSessionInviteMessage(
   input: SessionInviteMessageInput,
 ): string {
   const startStr = formatStockholmDateTime(input.startsAt);
-  const endTimeStr = new Intl.DateTimeFormat("sv-SE", {
+  const endParts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/Stockholm",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
-  }).format(input.endsAt);
+    hourCycle: "h23",
+  }).formatToParts(input.endsAt);
+  const getEnd = (type: Intl.DateTimeFormatPartTypes) =>
+    endParts.find((p) => p.type === type)?.value ?? "";
+  const endTimeStr = `${getEnd("hour")}:${getEnd("minute")}`;
   const deadlineStr = formatStockholmDateTime(input.freeCancellationDeadlineAt);
   const spotsLeft = Math.max(0, input.capacity - input.confirmedCount);
 

@@ -47,10 +47,12 @@ interface LockedSessionRow extends Record<string, unknown> {
   group_id: string;
   short_code: string;
   capacity: number;
+  starts_at: Date | string;
   free_cancellation_deadline_at: Date | string;
   late_cancel_billable: boolean;
   status: "open" | "settled" | "cancelled";
   is_past_deadline: boolean;
+  has_started: boolean;
 }
 
 function toRsvpDto(row: Rsvp): RsvpDto {
@@ -105,10 +107,12 @@ async function lockSessionByShortCode(
       group_id,
       short_code,
       capacity,
+      starts_at,
       free_cancellation_deadline_at,
       late_cancel_billable,
       status,
-      (NOW() >= free_cancellation_deadline_at) AS is_past_deadline
+      (NOW() >= free_cancellation_deadline_at) AS is_past_deadline,
+      (NOW() >= starts_at) AS has_started
     FROM sessions
     WHERE short_code = ${shortCode}
     FOR UPDATE
@@ -269,6 +273,14 @@ export async function joinSession(
         "SESSION_NOT_OPEN",
         409,
         `Cannot join a session with status '${session.status}'`,
+      );
+    }
+
+    if (session.has_started && input.actor.role !== "organiser") {
+      throw new ServiceError(
+        "SESSION_STARTED",
+        409,
+        "Session has already started. Ask the organiser to add you.",
       );
     }
 

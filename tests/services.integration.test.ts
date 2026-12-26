@@ -512,6 +512,42 @@ describe("rsvp service", () => {
     expect(second.rsvp.queueSeq).toBe(first.rsvp.queueSeq);
     expect(second.eventTypes).toEqual([]);
   });
+
+  it("blocks regular players from joining after start time (409) while allowing organiser manual add", async () => {
+    const { organiser, allPlayers, session } = await createFixture({
+      playerCount: 2,
+      capacity: 8,
+    });
+    const player = allPlayers[1];
+
+    // Move startsAt into the past (keeping endsAt after startsAt).
+    const pastStart = new Date(Date.now() - 60 * 60 * 1000);
+    const futureEnd = new Date(Date.now() + 60 * 60 * 1000);
+    await testDb
+      .update(sessions)
+      .set({ startsAt: pastStart, endsAt: futureEnd })
+      .where(eq(sessions.id, session.id));
+
+    await expect(
+      joinSession({ shortCode: session.shortCode, actor: player }, testDb),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ServiceError &&
+        err.statusCode === 409 &&
+        err.code === "SESSION_STARTED",
+    );
+
+    const addedByAdmin = await joinSession(
+      {
+        shortCode: session.shortCode,
+        actor: organiser,
+        playerId: player.id,
+      },
+      testDb,
+    );
+    expect(addedByAdmin.status).toBe("confirmed");
+    expect(addedByAdmin.rsvp.playerId).toBe(player.id);
+  });
 });
 
 describe("settlement service", () => {

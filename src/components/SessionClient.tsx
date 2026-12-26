@@ -205,6 +205,7 @@ export function SessionClient({
   );
   const [origin, setOrigin] = useState("");
   const [deadlinePassed, setDeadlinePassed] = useState(false);
+  const [hasSessionStarted, setHasSessionStarted] = useState(false);
   const claimAttemptedRef = useRef(false);
 
   useEffect(() => {
@@ -212,10 +213,15 @@ export function SessionClient({
   }, []);
 
   useEffect(() => {
-    setDeadlinePassed(
-      Date.now() >= new Date(data.session.freeCancellationDeadlineAt).getTime(),
-    );
-  }, [data.session.freeCancellationDeadlineAt]);
+    const updateTimeFlags = () => {
+      const nowMs = Date.now();
+      setDeadlinePassed(
+        nowMs >= new Date(data.session.freeCancellationDeadlineAt).getTime(),
+      );
+      setHasSessionStarted(nowMs >= new Date(data.session.startsAt).getTime());
+    };
+    updateTimeFlags();
+  }, [data.session.freeCancellationDeadlineAt, data.session.startsAt]);
 
   const sessionUrl = useMemo(() => {
     return origin ? `${origin}/s/${shortCode}` : `/s/${shortCode}`;
@@ -317,6 +323,28 @@ export function SessionClient({
   const isMySpotActive =
     myMemberRsvp?.status === "confirmed" ||
     myMemberRsvp?.status === "waitlisted";
+
+  const myIncomingTransfers = useMemo(() => {
+    if (!data.viewer) return [];
+    return data.settlements.filter((s) => s.toPlayerId === data.viewer!.id);
+  }, [data.settlements, data.viewer]);
+
+  const totalIncomingOre = useMemo(
+    () => myIncomingTransfers.reduce((sum, s) => sum + s.amountOre, 0),
+    [myIncomingTransfers],
+  );
+
+  const unpaidIncomingOre = useMemo(
+    () =>
+      myIncomingTransfers
+        .filter((s) => s.status === "unpaid")
+        .reduce((sum, s) => sum + s.amountOre, 0),
+    [myIncomingTransfers],
+  );
+
+  const allIncomingConfirmed =
+    myIncomingTransfers.length > 0 &&
+    myIncomingTransfers.every((s) => s.status === "confirmed");
 
   const whatsappUpdateText = useMemo(() => {
     if (
@@ -486,6 +514,69 @@ export function SessionClient({
     }
   }
 
+  async function handleConfirmReceived(settlementId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/settlements/${settlementId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "confirmed" }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error ?? "Could not confirm payment.");
+        return;
+      }
+      await refresh();
+    } catch {
+      setError("Network error while confirming payment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const allSessionTransfersConfirmed =
+    data.authenticated &&
+    data.settlements.length > 0 &&
+    data.settlements.every((s) => s.status === "confirmed");
+
+  const myOutgoingAllConfirmed =
+    data.myPaymentInstructions.length > 0 &&
+    data.myPaymentInstructions.every((i) => i.status === "confirmed") &&
+    myIncomingTransfers.length === 0;
+
+  const statusBadge =
+    data.session.status === "open"
+      ? {
+          label: "Open",
+          className:
+            "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800",
+        }
+      : data.session.status === "cancelled"
+        ? {
+            label: "Cancelled",
+            className:
+              "rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800",
+          }
+        : allSessionTransfersConfirmed
+          ? {
+              label: "Settled",
+              className:
+                "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800",
+            }
+          : myOutgoingAllConfirmed
+            ? {
+                label: "Paid",
+                className:
+                  "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800",
+              }
+            : {
+                label: "Payment open",
+                className:
+                  "rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800",
+              };
+
   return (
     <main className="mx-auto min-h-screen max-w-lg px-4 pb-16 pt-4">
       {/* Header Card */}
@@ -493,21 +584,7 @@ export function SessionClient({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={
-                  data.session.status === "open"
-                    ? "rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800"
-                    : data.session.status === "settled"
-                      ? "rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-800"
-                      : "rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-800"
-                }
-              >
-                {data.session.status === "open"
-                  ? "Open"
-                  : data.session.status === "settled"
-                    ? "Settled"
-                    : "Cancelled"}
-              </span>
+              <span className={statusBadge.className}>{statusBadge.label}</span>
               {data.viewer && (
                 <span className="truncate text-xs text-slate-500">
                   Signed in as <strong className="text-slate-700">{data.viewer.name}</strong>
@@ -662,16 +739,23 @@ export function SessionClient({
         <section className="mt-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="flex flex-col gap-2.5">
             {!isMySpotActive ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleRsvp({ action: "join" })}
-                className="flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-700 px-4 text-base font-bold text-white shadow-xs transition hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-50"
-              >
-                {data.session.confirmedCount < data.session.capacity
-                  ? "Join Session"
-                  : "Join Waitlist"}
-              </button>
+              !hasSessionStarted || data.viewer?.role === "organiser" ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleRsvp({ action: "join" })}
+                  className="flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-700 px-4 text-base font-bold text-white shadow-xs transition hover:bg-emerald-800 active:scale-[0.99] disabled:opacity-50"
+                >
+                  {data.session.confirmedCount < data.session.capacity
+                    ? "Join Session"
+                    : "Join Waitlist"}
+                </button>
+              ) : (
+                <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-center text-sm text-slate-600">
+                  Session has started — joining is closed. Ask the organiser if
+                  you need to be added.
+                </p>
+              )
             ) : (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-3.5 py-2.5">
@@ -693,30 +777,32 @@ export function SessionClient({
             )}
 
             {/* +1 Guest controls */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!guestName.trim()) return;
-                handleRsvp({ action: "join", guestName: guestName.trim() });
-              }}
-              className="mt-1 flex gap-2"
-            >
-              <input
-                type="text"
-                value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
-                placeholder="+1 Guest name"
-                maxLength={120}
-                className="min-h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={busy || !guestName.trim()}
-                className="min-h-11 shrink-0 rounded-xl border border-emerald-700 bg-white px-3.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-40"
+            {(!hasSessionStarted || data.viewer?.role === "organiser") && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!guestName.trim()) return;
+                  handleRsvp({ action: "join", guestName: guestName.trim() });
+                }}
+                className="mt-1 flex gap-2"
               >
-                Add +1
-              </button>
-            </form>
+                <input
+                  type="text"
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="+1 Guest name"
+                  maxLength={120}
+                  className="min-h-11 flex-1 rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || !guestName.trim()}
+                  className="min-h-11 shrink-0 rounded-xl border border-emerald-700 bg-white px-3.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-40"
+                >
+                  Add +1
+                </button>
+              </form>
+            )}
 
             {myGuestRsvps.length > 0 && (
               <div className="space-y-1.5 pt-1">
@@ -751,22 +837,92 @@ export function SessionClient({
       {data.authenticated && data.session.status === "settled" && (
         <section className="mt-3 space-y-2.5">
           <h2 className="px-1 text-sm font-bold uppercase tracking-wide text-slate-600">
-            Your Payment
+            {myIncomingTransfers.length > 0 &&
+            data.myPaymentInstructions.length === 0
+              ? "Payments To You"
+              : "Your Payment"}
           </h2>
-          {data.myPaymentInstructions.length > 0 ? (
-            data.myPaymentInstructions.map((inst) => (
-              <SwishPaymentCard
-                key={inst.settlementId}
-                instruction={inst}
-                busy={busy}
-                onMarkPaid={handleMarkPaid}
-              />
-            ))
-          ) : (
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900">
-              You have no outstanding Swish payments for this session.
+
+          {myIncomingTransfers.length > 0 && (
+            <div className="rounded-xl border border-emerald-200 bg-white p-4 shadow-xs">
+              <p className="text-lg font-bold tabular-nums text-slate-900">
+                {unpaidIncomingOre > 0
+                  ? `You are owed ${formatOreToSek(unpaidIncomingOre)}`
+                  : allIncomingConfirmed
+                    ? `All payments confirmed (${formatOreToSek(totalIncomingOre)})`
+                    : `Payments received (${formatOreToSek(totalIncomingOre)})`}
+              </p>
+
+              <ul className="mt-3 divide-y divide-slate-100">
+                {myIncomingTransfers.map((transfer) => {
+                  const hasPaid =
+                    transfer.status === "marked_paid" ||
+                    transfer.status === "confirmed";
+                  return (
+                    <li
+                      key={transfer.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+                    >
+                      <span
+                        className={
+                          hasPaid
+                            ? "font-medium text-emerald-900"
+                            : "font-medium text-slate-900"
+                        }
+                      >
+                        {hasPaid
+                          ? `${transfer.fromPlayerName} paid you ${formatOreToSek(transfer.amountOre)}`
+                          : `${transfer.fromPlayerName} owes you ${formatOreToSek(transfer.amountOre)}`}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={
+                            transfer.status === "confirmed"
+                              ? "rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800"
+                              : transfer.status === "marked_paid"
+                                ? "rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                                : "rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700"
+                          }
+                        >
+                          {transfer.status === "confirmed"
+                            ? "Confirmed"
+                            : transfer.status === "marked_paid"
+                              ? "Marked paid"
+                              : "Unpaid"}
+                        </span>
+                        {transfer.status === "marked_paid" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleConfirmReceived(transfer.id)}
+                            className="rounded-lg bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
+
+          {data.myPaymentInstructions.map((inst) => (
+            <SwishPaymentCard
+              key={inst.settlementId}
+              instruction={inst}
+              busy={busy}
+              onMarkPaid={handleMarkPaid}
+            />
+          ))}
+
+          {data.myPaymentInstructions.length === 0 &&
+            myIncomingTransfers.length === 0 && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm font-medium text-emerald-900">
+                You have no outstanding Swish payments for this session.
+              </div>
+            )}
         </section>
       )}
 

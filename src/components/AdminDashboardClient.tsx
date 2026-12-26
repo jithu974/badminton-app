@@ -8,6 +8,7 @@ import {
   formatOreToSek,
   formatStockholmDateTime,
   formatStockholmTime,
+  generateIdempotencyKey,
   parseSekToOre,
 } from "@/lib/format";
 import type {
@@ -136,18 +137,18 @@ function addHoursToLocalDateTime(localValue: string, hours: number): string | nu
   return formatLocalDateTimeInput(date);
 }
 
-function getDefaultSaturdayLocalInput(): { startsLocal: string; endsLocal: string } {
+function getDefaultSundayLocalInput(): { startsLocal: string; endsLocal: string } {
   const now = new Date();
-  const sat = new Date(now);
-  const daysUntilSat = (6 - now.getDay() + 7) % 7 || 7;
-  sat.setDate(now.getDate() + daysUntilSat);
-  sat.setHours(10, 0, 0, 0);
+  const sun = new Date(now);
+  const daysUntilSun = (7 - now.getDay()) % 7 || 7;
+  sun.setDate(now.getDate() + daysUntilSun);
+  sun.setHours(8, 0, 0, 0);
 
-  const startsLocal = formatLocalDateTimeInput(sat);
+  const startsLocal = formatLocalDateTimeInput(sun);
   const endsLocal =
     addHoursToLocalDateTime(startsLocal, DEFAULT_SESSION_DURATION_HOURS) ??
     formatLocalDateTimeInput(
-      new Date(sat.getTime() + DEFAULT_SESSION_DURATION_HOURS * 60 * 60 * 1000),
+      new Date(sun.getTime() + DEFAULT_SESSION_DURATION_HOURS * 60 * 60 * 1000),
     );
   return { startsLocal, endsLocal };
 }
@@ -170,22 +171,33 @@ export function AdminDashboardClient({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Create session form state
-  const defaults = useMemo(() => getDefaultSaturdayLocalInput(), []);
-  const [sessionTitle, setSessionTitle] = useState(
-    () =>
-      formatSessionTitleFromLocalDateTime(defaults.startsLocal) ??
-      "Saturday Badminton",
-  );
+  // Create session form state (initialized on client to avoid SSR/timezone hydration mismatch)
+  const [sessionTitle, setSessionTitle] = useState("");
   const [sessionVenue, setSessionVenue] = useState(group.defaultVenue);
-  const [sessionStarts, setSessionStarts] = useState(defaults.startsLocal);
-  const [sessionEnds, setSessionEnds] = useState(defaults.endsLocal);
+  const [sessionStarts, setSessionStarts] = useState("");
+  const [sessionEnds, setSessionEnds] = useState("");
   const [sessionCapacity, setSessionCapacity] = useState("8");
   const [freeCancelHours, setFreeCancelHours] = useState("24");
+
+  useEffect(() => {
+    const defaults = getDefaultSundayLocalInput();
+    setSessionStarts(defaults.startsLocal);
+    setSessionEnds(defaults.endsLocal);
+    setSessionTitle(
+      formatSessionTitleFromLocalDateTime(defaults.startsLocal) ??
+        "Sunday Badminton",
+    );
+  }, []);
 
   // Add player form state
   const [newPlayerName, setNewPlayerName] = useState("");
   const [newPlayerPhone, setNewPlayerPhone] = useState("");
+
+  // Manual RSVP add state
+  const [addRsvpPlayerId, setAddRsvpPlayerId] = useState(
+    initialPlayers[0]?.id ?? organiserId,
+  );
+  const [addRsvpGuestName, setAddRsvpGuestName] = useState("");
 
   // Expense form state
   const [expDesc, setExpDesc] = useState("");
@@ -378,6 +390,47 @@ export function AdminDashboardClient({
       );
     } catch {
       setError("Network error while resetting access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAddPlayerToSession(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSession || !addRsvpPlayerId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const trimmedGuest = addRsvpGuestName.trim();
+      const res = await fetch(
+        `/api/sessions/${activeSession.shortCode}/rsvp`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "join",
+            playerId: addRsvpPlayerId,
+            ...(trimmedGuest ? { guestName: trimmedGuest } : {}),
+            idempotencyKey: generateIdempotencyKey(),
+          }),
+        },
+      );
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error ?? "Failed to add player to session.");
+        return;
+      }
+      const addedName =
+        playersList.find((p) => p.id === addRsvpPlayerId)?.name ?? "Player";
+      setAddRsvpGuestName("");
+      await refreshSession(activeSession.shortCode);
+      showNotice(
+        trimmedGuest
+          ? `Added ${trimmedGuest} (+1 of ${addedName}) — ${payload.status}.`
+          : `Added ${addedName} — ${payload.status}.`,
+      );
+    } catch {
+      setError("Network error while adding player to session.");
     } finally {
       setBusy(false);
     }
@@ -717,7 +770,15 @@ export function AdminDashboardClient({
               >
                 <div>{s.title}</div>
                 <div className="mt-0.5 tabular-nums opacity-80">
-                  {formatStockholmDateTime(s.startsAt)} · {s.status}
+                  {formatStockholmDateTime(s.startsAt)} ·{" "}
+                  {s.status === "open"
+                    ? "Open"
+                    : s.status === "cancelled"
+                      ? "Cancelled"
+                      : s.settlements.length > 0 &&
+                          s.settlements.every((st) => st.status === "confirmed")
+                        ? "Settled"
+                        : "Payment open"}
                 </div>
               </button>
             ))}
@@ -745,7 +806,16 @@ export function AdminDashboardClient({
                   >
                     /s/{activeSession.shortCode}
                   </Link>{" "}
-                  · Status: <strong>{activeSession.status}</strong>
+                  · Status:{" "}
+                  <strong>
+                    {activeSession.status === "open"
+                      ? "Open"
+                      : activeSession.status === "cancelled"
+                        ? "Cancelled"
+                        : allTransfersConfirmed
+                          ? "Settled"
+                          : "Payment open"}
+                  </strong>
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -771,6 +841,16 @@ export function AdminDashboardClient({
                     Cancel Session
                   </button>
                 )}
+                {activeSession.status === "settled" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleReopenExpenses}
+                    className="min-h-9 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    Set to Open
+                  </button>
+                )}
               </div>
             </div>
 
@@ -779,6 +859,48 @@ export function AdminDashboardClient({
               <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
                 RSVPs ({activeSession.rsvps.length})
               </h4>
+
+              {activeSession.status === "open" ? (
+                <form
+                  onSubmit={handleAddPlayerToSession}
+                  className="mt-2 flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 sm:flex-row"
+                >
+                  <select
+                    value={addRsvpPlayerId}
+                    onChange={(e) => setAddRsvpPlayerId(e.target.value)}
+                    className="min-h-10 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-emerald-600 focus:outline-none"
+                  >
+                    {playersList.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={addRsvpGuestName}
+                    onChange={(e) => setAddRsvpGuestName(e.target.value)}
+                    placeholder="Optional +1 guest name"
+                    maxLength={120}
+                    className="min-h-10 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !addRsvpPlayerId}
+                    className="min-h-10 shrink-0 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    Add Player
+                  </button>
+                </form>
+              ) : (
+                activeSession.status === "settled" && (
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    Session is settled. Click <strong>Set to Open</strong> in
+                    Expenses to add more players and recalculate.
+                  </p>
+                )
+              )}
+
               {activeSession.rsvps.length === 0 ? (
                 <p className="mt-1.5 text-xs text-slate-500">No RSVPs yet.</p>
               ) : (
@@ -1121,10 +1243,10 @@ export function AdminDashboardClient({
         )}
       </section>
 
-      {/* Quick-Create Session */}
+      {/* Create Session */}
       <section className="mt-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <h2 className="text-base font-bold text-slate-900">
-          Quick-Create Session
+          Create Session
         </h2>
         <form onSubmit={handleCreateSession} className="mt-3 space-y-2.5">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
