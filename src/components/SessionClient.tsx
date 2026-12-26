@@ -867,23 +867,25 @@ export function SessionClient({
         </section>
       )}
 
-      {/* WhatsApp Share / Copy Update */}
-      <section className="mt-4 flex gap-2">
-        <a
-          href={`https://wa.me/?text=${encodeURIComponent(whatsappUpdateText)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex min-h-12 flex-1 items-center justify-center rounded-xl bg-[#25D366] px-4 text-sm font-bold text-slate-950 shadow-xs hover:brightness-95"
-        >
-          Share on WhatsApp
-        </a>
-        <ClipboardButton
-          text={whatsappUpdateText}
-          label="Copy Update"
-          copiedLabel="Copied!"
-          className="flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
-        />
-      </section>
+      {/* WhatsApp Share / Copy Update (organiser only) */}
+      {data.viewer?.role === "organiser" && (
+        <section className="mt-4 flex gap-2">
+          <a
+            href={`https://wa.me/?text=${encodeURIComponent(whatsappUpdateText)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex min-h-12 flex-1 items-center justify-center rounded-xl bg-[#25D366] px-4 text-sm font-bold text-slate-950 shadow-xs hover:brightness-95"
+          >
+            Share on WhatsApp
+          </a>
+          <ClipboardButton
+            text={whatsappUpdateText}
+            label="Copy Update"
+            copiedLabel="Copied!"
+            className="flex min-h-12 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          />
+        </section>
+      )}
     </main>
   );
 }

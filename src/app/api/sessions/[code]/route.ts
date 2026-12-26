@@ -2,7 +2,7 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/db";
-import { sessions, settlements } from "@/db/schema";
+import { rsvps, sessions, settlements } from "@/db/schema";
 import {
   getAuthContextFromRequest,
   handleRouteError,
@@ -20,6 +20,7 @@ const patchSessionSchema = z.object({
   freeCancellationDeadlineAt: z.string().datetime({ offset: true }).optional(),
   lateCancelBillable: z.boolean().optional(),
   status: z.enum(["open", "settled", "cancelled"]).optional(),
+  resetSettlements: z.boolean().optional(),
 });
 
 export async function GET(
@@ -67,7 +68,17 @@ export async function PATCH(
         throw new ServiceError("FORBIDDEN", 403, "Forbidden for this session");
       }
 
-      if (body.status && body.status !== "settled" && current.status === "settled") {
+      const shouldResetSettlements =
+        body.status === "open" &&
+        current.status === "settled" &&
+        body.resetSettlements === true;
+
+      if (
+        body.status &&
+        body.status !== "settled" &&
+        current.status === "settled" &&
+        !shouldResetSettlements
+      ) {
         const locked = await tx
           .select({ id: settlements.id })
           .from(settlements)
@@ -86,6 +97,16 @@ export async function PATCH(
             "Cannot change session status after transfers have been marked paid or confirmed",
           );
         }
+      }
+
+      if (shouldResetSettlements) {
+        await tx
+          .delete(settlements)
+          .where(eq(settlements.sessionId, current.id));
+        await tx
+          .update(rsvps)
+          .set({ billedShareOre: null, updatedAt: sql`NOW()` })
+          .where(eq(rsvps.sessionId, current.id));
       }
 
       const nextStartsAt = body.startsAt
@@ -121,6 +142,9 @@ export async function PATCH(
             ? { lateCancelBillable: body.lateCancelBillable }
             : {}),
           ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(shouldResetSettlements
+            ? { settledTotalOre: null, settledAt: null }
+            : {}),
           updatedAt: sql`NOW()`,
         })
         .where(eq(sessions.id, current.id))

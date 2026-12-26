@@ -535,6 +535,37 @@ export function AdminDashboardClient({
     }
   }
 
+  async function handleReopenExpenses() {
+    if (!activeSession) return;
+    const confirmed = window.confirm(
+      "Set expenses back to Open? Current settlement transfers will be cleared so you can add missing expenses and recalculate.",
+    );
+    if (!confirmed) return;
+
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/sessions/${activeSession.shortCode}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "open", resetSettlements: true }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload.error ?? "Failed to reopen expenses.");
+        return;
+      }
+      await refreshSession(activeSession.shortCode);
+      showNotice(
+        "Expenses set to Open. Add any missing expenses and recalculate settlement.",
+      );
+    } catch {
+      setError("Network error while reopening expenses.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSessionStatus(status: "open" | "cancelled") {
     if (!activeSession) return;
     setBusy(true);
@@ -562,6 +593,14 @@ export function AdminDashboardClient({
   const activeTotalExpensesOre = activeSession
     ? activeSession.expenses.reduce((sum, e) => sum + e.amountOre, 0)
     : 0;
+
+  const allTransfersConfirmed =
+    activeSession !== null &&
+    activeSession.status === "settled" &&
+    activeSession.settlements.length > 0 &&
+    activeSession.settlements.every((st) => st.status === "confirmed");
+
+  const expensesSettled = allTransfersConfirmed;
 
   const activeInviteText = activeSession
     ? formatSessionInviteMessage({
@@ -870,123 +909,157 @@ export function AdminDashboardClient({
 
             {/* Expenses */}
             <div>
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                  Expenses
-                </h4>
-                <span className="text-xs font-bold tabular-nums text-slate-700">
-                  Total: {formatOreToSek(activeTotalExpensesOre)}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+                    Expenses
+                  </h4>
+                  <span
+                    className={
+                      expensesSettled
+                        ? "rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800"
+                        : "rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600"
+                    }
+                  >
+                    {expensesSettled ? "Settled" : "Open"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold tabular-nums text-slate-700">
+                    Total: {formatOreToSek(activeTotalExpensesOre)}
+                  </span>
+                  {expensesSettled && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleReopenExpenses}
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      Set to Open
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {activeSession.expenses.length > 0 && (
-                <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
-                  {activeSession.expenses.map((exp) => (
-                    <li
-                      key={exp.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-medium text-slate-900">
-                          {exp.description}
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Paid by {exp.paidByPlayerName}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-3">
-                        <span className="font-semibold tabular-nums text-slate-900">
-                          {formatOreToSek(exp.amountOre)}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleVoidExpense(exp.id)}
-                          className="text-xs font-semibold text-rose-700 hover:underline disabled:opacity-50"
-                        >
-                          Void
-                        </button>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              <form onSubmit={handleAddExpense} className="mt-2.5 space-y-2">
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExpDesc("Court booking");
-                      if (!expSek) setExpSek("800");
-                    }}
-                    className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    + Court booking
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExpDesc("Shuttle tube");
-                      if (!expSek) setExpSek("200");
-                    }}
-                    className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    + Shuttle tube
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <input
-                    type="text"
-                    value={expDesc}
-                    onChange={(e) => setExpDesc(e.target.value)}
-                    placeholder="Description"
-                    className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm focus:border-emerald-600 focus:outline-none"
-                  />
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={expSek}
-                    onChange={(e) => setExpSek(e.target.value)}
-                    placeholder="Amount (SEK)"
-                    className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm tabular-nums focus:border-emerald-600 focus:outline-none"
-                  />
-                  <select
-                    value={expPayerId}
-                    onChange={(e) => setExpPayerId(e.target.value)}
-                    className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-emerald-600 focus:outline-none"
-                  >
-                    {playersList.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
+              <div className={expensesSettled ? "opacity-60" : ""}>
+                {activeSession.expenses.length > 0 && (
+                  <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-slate-200">
+                    {activeSession.expenses.map((exp) => (
+                      <li
+                        key={exp.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-slate-900">
+                            {exp.description}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            Paid by {exp.paidByPlayerName}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3">
+                          <span className="font-semibold tabular-nums text-slate-900">
+                            {formatOreToSek(exp.amountOre)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || expensesSettled}
+                            onClick={() => handleVoidExpense(exp.id)}
+                            className="text-xs font-semibold text-rose-700 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Void
+                          </button>
+                        </div>
+                      </li>
                     ))}
-                  </select>
-                </div>
+                  </ul>
+                )}
 
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="flex min-h-11 w-full items-center justify-center rounded-xl border border-slate-900 bg-white text-sm font-semibold text-slate-900 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Add Expense
-                </button>
-              </form>
+                <fieldset disabled={busy || expensesSettled} className="mt-2.5 space-y-2">
+                  <form onSubmit={handleAddExpense} className="space-y-2">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpDesc("Court booking");
+                          if (!expSek) setExpSek("800");
+                        }}
+                        className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed"
+                      >
+                        + Court booking
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExpDesc("Shuttles");
+                          if (!expSek) setExpSek("200");
+                        }}
+                        className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed"
+                      >
+                        + Shuttles
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <input
+                        type="text"
+                        value={expDesc}
+                        onChange={(e) => setExpDesc(e.target.value)}
+                        placeholder="Description"
+                        className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm focus:border-emerald-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100"
+                      />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={expSek}
+                        onChange={(e) => setExpSek(e.target.value)}
+                        placeholder="Amount (SEK)"
+                        className="min-h-11 rounded-xl border border-slate-300 px-3 text-sm tabular-nums focus:border-emerald-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100"
+                      />
+                      <select
+                        value={expPayerId}
+                        onChange={(e) => setExpPayerId(e.target.value)}
+                        className="min-h-11 rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-emerald-600 focus:outline-none disabled:cursor-not-allowed disabled:bg-slate-100"
+                      >
+                        {playersList.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="flex min-h-11 w-full items-center justify-center rounded-xl border border-slate-900 bg-white text-sm font-semibold text-slate-900 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Add Expense
+                    </button>
+                  </form>
+                </fieldset>
+              </div>
             </div>
 
             {/* Settle Button & Transfer Table */}
             <div>
               <button
                 type="button"
-                disabled={busy || activeSession.status === "cancelled"}
+                disabled={
+                  busy || activeSession.status === "cancelled" || expensesSettled
+                }
                 onClick={handleSettle}
-                className="flex min-h-12 w-full items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="flex min-h-12 w-full items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {activeSession.status === "settled"
                   ? "Recalculate Settlement"
                   : "Calculate & Lock Settlement"}
               </button>
+              {expensesSettled && (
+                <p className="mt-1.5 text-center text-xs text-slate-500">
+                  All payments confirmed. Click <strong>Set to Open</strong> in
+                  Expenses to add missing items and recalculate.
+                </p>
+              )}
 
               {activeSession.settlements.length > 0 && (
                 <div className="mt-3 overflow-hidden rounded-xl border border-slate-200">
